@@ -21,6 +21,7 @@ else:
     allowed_origins = [
         "https://sptechsolution.co.in",
         "http://sptechsolution.co.in",
+        "https://sp-tech-solution-cqrc.onrender.com",
         "http://localhost:8001",
         "http://127.0.0.1:8001",
         "http://localhost:5500",
@@ -117,17 +118,20 @@ def startup():
 
 # ── Pydantic Models ──────────────────────────────────────────
 
+from typing import Optional, Union
+
 class BillingCreate(BaseModel):
     customer_name: str
     phone: str
     address: Optional[str] = ""
     category: Optional[str] = "Others"
     product: str
-    quantity: int
-    rate: float
-    total: float
-    gst: float = 0.0
-    grand_total: float
+    quantity: Optional[Union[int, float]] = 1
+    rate: Optional[float] = 0.0
+    total: Optional[float] = None
+    total_amount: Optional[float] = None
+    gst: Optional[float] = 0.0
+    grand_total: Optional[float] = None
     bill_date: str  # YYYY-MM-DD format
 
 
@@ -137,9 +141,10 @@ class BillingUpdate(BaseModel):
     address: Optional[str] = None
     category: Optional[str] = None
     product: Optional[str] = None
-    quantity: Optional[int] = None
+    quantity: Optional[Union[int, float]] = None
     rate: Optional[float] = None
     total: Optional[float] = None
+    total_amount: Optional[float] = None
     gst: Optional[float] = None
     grand_total: Optional[float] = None
     bill_date: Optional[str] = None
@@ -159,6 +164,12 @@ def auth_check():
 
 @app.post("/billing", dependencies=[Depends(verify_admin)])
 def create_bill(data: BillingCreate, conn=Depends(get_db)):
+    qty = int(data.quantity or 1)
+    rate_val = float(data.rate or 0.0)
+    tot = data.total if data.total is not None else (data.total_amount if data.total_amount is not None else (qty * rate_val))
+    gst_val = float(data.gst or 0.0)
+    grand = data.grand_total if data.grand_total is not None else (tot + gst_val)
+
     cursor = conn.cursor()
     cursor.execute("""
         INSERT INTO billing
@@ -166,9 +177,9 @@ def create_bill(data: BillingCreate, conn=Depends(get_db)):
         VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         RETURNING id
     """, (
-        data.customer_name, data.phone, data.address, data.category,
-        data.product, data.quantity, data.rate,
-        data.total, data.gst, data.grand_total, data.bill_date
+        data.customer_name, data.phone, data.address or "", data.category or "Others",
+        data.product, qty, rate_val,
+        tot, gst_val, grand, data.bill_date
     ))
     new_id = cursor.fetchone()[0]
     conn.commit()
