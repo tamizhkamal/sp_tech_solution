@@ -220,6 +220,9 @@ def update_bill(bill_id: int, data: BillingUpdate, conn=Depends(get_db)):
         raise HTTPException(status_code=404, detail="Bill not found")
 
     fields = {k: v for k, v in data.dict().items() if v is not None}
+    total_amount = fields.pop("total_amount", None)
+    if "total" not in fields and total_amount is not None:
+        fields["total"] = total_amount
     if not fields:
         cursor.close()
         raise HTTPException(status_code=400, detail="No fields to update")
