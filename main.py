@@ -102,6 +102,17 @@ def init_db():
     cursor.execute("""
         ALTER TABLE billing ADD COLUMN IF NOT EXISTS category VARCHAR(100) DEFAULT 'Others';
     """)
+    cursor.execute("ALTER TABLE billing ALTER COLUMN product TYPE TEXT")
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS quotations (
+            id SERIAL PRIMARY KEY, customer_name VARCHAR(200) NOT NULL,
+            phone VARCHAR(20) NOT NULL, address TEXT, category VARCHAR(100),
+            product TEXT NOT NULL, quantity INTEGER NOT NULL, rate NUMERIC(10,2) NOT NULL,
+            total NUMERIC(10,2) NOT NULL, gst NUMERIC(10,2) DEFAULT 0,
+            grand_total NUMERIC(10,2) NOT NULL, bill_date DATE NOT NULL,
+            converted_bill_id INTEGER REFERENCES billing(id), created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
     conn.commit()
     cursor.close()
     conn.close()
@@ -151,6 +162,62 @@ class BillingUpdate(BaseModel):
 
 
 # ── Routes ───────────────────────────────────────────────────
+
+@app.get("/quotations", dependencies=[Depends(verify_admin)])
+def list_quotations(conn=Depends(get_db)):
+    with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cursor:
+        cursor.execute("SELECT * FROM quotations ORDER BY id DESC")
+        return cursor.fetchall()
+
+
+@app.post("/quotations", dependencies=[Depends(verify_admin)])
+def create_quotation(data: BillingCreate, conn=Depends(get_db)):
+    total = data.total if data.total is not None else (data.total_amount or 0)
+    with conn.cursor() as cursor:
+        cursor.execute("""INSERT INTO quotations (customer_name, phone, address, category, product,
+            quantity, rate, total, gst, grand_total, bill_date)
+            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+            (data.customer_name, data.phone, data.address, data.category, data.product,
+             data.quantity, data.rate, total, data.gst, data.grand_total, data.bill_date))
+        quotation_id = cursor.fetchone()[0]
+    conn.commit()
+    return {"id": quotation_id}
+
+
+@app.put("/quotations/{quotation_id}", dependencies=[Depends(verify_admin)])
+def update_quotation(quotation_id: int, data: BillingUpdate, conn=Depends(get_db)):
+    fields = {k: v for k, v in data.dict().items() if v is not None}
+    amount = fields.pop("total_amount", None)
+    if "total" not in fields and amount is not None:
+        fields["total"] = amount
+    if not fields:
+        raise HTTPException(status_code=400, detail="No fields to update")
+    with conn.cursor() as cursor:
+        cursor.execute("UPDATE quotations SET " + ", ".join(f"{k} = %s" for k in fields) +
+                       " WHERE id = %s AND converted_bill_id IS NULL", list(fields.values()) + [quotation_id])
+        if not cursor.rowcount:
+            raise HTTPException(status_code=404, detail="Quotation not found or already converted")
+    conn.commit()
+    return {"message": "Quotation updated"}
+
+
+@app.post("/quotations/{quotation_id}/convert", dependencies=[Depends(verify_admin)])
+def convert_quotation(quotation_id: int, conn=Depends(get_db)):
+    with conn.cursor() as cursor:
+        cursor.execute("SELECT converted_bill_id FROM quotations WHERE id = %s FOR UPDATE", (quotation_id,))
+        row = cursor.fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Quotation not found")
+        if row[0] is not None:
+            raise HTTPException(status_code=409, detail="Quotation already converted")
+        cursor.execute("""INSERT INTO billing (customer_name, phone, address, category, product,
+            quantity, rate, total, gst, grand_total, bill_date)
+            SELECT customer_name, phone, address, category, product, quantity, rate, total,
+            gst, grand_total, bill_date FROM quotations WHERE id = %s RETURNING id""", (quotation_id,))
+        bill_id = cursor.fetchone()[0]
+        cursor.execute("UPDATE quotations SET converted_bill_id = %s WHERE id = %s", (bill_id, quotation_id))
+    conn.commit()
+    return {"id": bill_id}
 
 @app.get("/")
 def root():
